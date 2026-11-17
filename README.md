@@ -34,9 +34,11 @@ Shortcuts: Ctrl+N new playlist, F2 rename, Delete remove songs (or delete the se
 
 ## Download
 
-1. Open the [Releases](https://github.com/Peeksxx/Simple-Playlist-Manager/releases) page and download the latest `Simple-Playlist-Manager-...-windows.zip`.
-2. Unzip it anywhere and run `Simple Playlist Manager.exe`.
-3. The build isn't code signed, so Windows SmartScreen may warn you the first time. Click **More info**, then **Run anyway**.
+1. Open the [Releases](https://github.com/Peeksxx/Simple-Playlist-Manager/releases) page and download the latest `Simple-Playlist-Manager-Setup-....exe`.
+2. Run it. It installs to Program Files and adds Simple Playlist Manager to the Start menu. If you don't have admin rights, choose **Install for me only**.
+3. The installer isn't code signed, so Windows SmartScreen may warn you the first time. Click **More info**, then **Run anyway**.
+
+To uninstall, open **Settings > Apps > Installed apps**, find Simple Playlist Manager and choose **Uninstall**. Your settings and cache stay in `%APPDATA%\Simple Playlist Manager`, so delete that folder if you want them gone. To remove your saved Spotify login too, choose **Sign out** in the app before uninstalling.
 
 ## Connect your Spotify account
 

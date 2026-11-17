@@ -16,8 +16,13 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt "pyinstaller>=6.22,<7"
       - run: pyinstaller --noconfirm --windowed --onedir --name "Simple Playlist Manager" --icon assets/icon.ico --add-data "assets/icon.ico;assets" simple_playlist_manager.py
-      - run: Compress-Archive -Path "dist/Simple Playlist Manager" -DestinationPath "Simple-Playlist-Manager-${{ github.ref_name }}-windows.zip"
+      - run: |
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe" -OutFile "$env:RUNNER_TEMP\innosetup.exe"
+          Start-Process "$env:RUNNER_TEMP\innosetup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$env:RUNNER_TEMP\innosetup" -Wait
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $iscc = Get-ChildItem "$env:RUNNER_TEMP\innosetup", "${env:ProgramFiles(x86)}\Inno Setup 6" -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $iscc.FullName "/DAppVersion=$version" installer.iss
         shell: pwsh
       - uses: softprops/action-gh-release@v3
         with:
-          files: Simple-Playlist-Manager-*-windows.zip
+          files: dist/Simple-Playlist-Manager-Setup-*.exe
