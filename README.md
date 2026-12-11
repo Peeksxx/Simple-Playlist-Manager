@@ -24,8 +24,9 @@ A simple Windows desktop app for creating, editing and organizing your Spotify p
 - **Fast on big libraries.** Lists fill in progressively, your library is cached between runs, and only changed playlists are downloaded again.
 - **Stays in sync.** Changes made in other Spotify apps show up when you switch back to the window, or right away with F5.
 - Follows the Windows light or dark theme and accent color.
+- **AI control (MCP).** Off until you turn it on in Account > AI control (MCP). Includes a local MCP server on `127.0.0.1` protected by a 256-bit Bearer token stored in Windows Credential Manager, plus a `--mcp` stdio bridge. Every AI action is rendered inside the window with a lively Bezier mouse cursor that drags songs, clicks controls, pops in when an AI connects, and pops away when idle.
 
-Shortcuts: Ctrl+N new playlist, F2 rename, Delete remove songs (or delete the selected playlists in the sidebar), Ctrl+Z undo, Ctrl+F filter the playlist, Ctrl+Shift+F search Spotify, Ctrl+I switch between Add songs and Details, Ctrl+A select all, Alt+Up and Alt+Down move songs, Enter play, F5 refresh.
+Shortcuts: Ctrl+N new playlist, F2 rename, Delete remove songs (or delete the selected playlists in the sidebar), Ctrl+Z undo, Ctrl+F filter the playlist, Ctrl+Shift+F search Spotify, Ctrl+I switch between Add songs and Details, Ctrl+Shift+M AI control settings, Esc stop AI mouse, Ctrl+A select all, Alt+Up and Alt+Down move songs, Enter play, F5 refresh.
 
 ## Requirements
 
@@ -75,8 +76,8 @@ python simple_playlist_manager.py
 
 ## Privacy
 
-- Everything stays on your PC. The app only talks to Spotify.
-- Your login is stored in Windows Credential Manager. The cache and settings are in `%APPDATA%\Simple Playlist Manager`.
+- Everything stays on your PC. The app only talks to Spotify, and the optional MCP server only accepts authenticated local connections on `127.0.0.1`.
+- Your Spotify login and MCP token are stored in Windows Credential Manager. The cache and settings are in `%APPDATA%\Simple Playlist Manager`.
 - There are no servers of ours.
 
 ## License

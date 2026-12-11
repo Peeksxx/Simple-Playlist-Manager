@@ -23,6 +23,9 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+if "--mcp" in sys.argv[1:]:
+    sys.stdout = sys.stderr
+
 import keyring
 import requests
 from keyring.errors import KeyringError
@@ -32,6 +35,7 @@ from PySide6.QtCore import (QAbstractListModel, QAbstractTableModel, QBuffer, QB
 from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QFont, QFontMetrics, QGuiApplication, QIcon, QIconEngine,
                            QImage, QImageReader, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap, QPixmapCache, QPolygonF, QShortcut)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
                                QListWidgetItem, QSizePolicy, QSplitter, QStackedWidget, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
@@ -42,8 +46,11 @@ from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox,
                             PlainTextEdit, PrimaryPushButton, PrimaryToolButton, PushButton, RoundMenu, ScrollArea,
                             SearchLineEdit, SegmentedWidget, SimpleCardWidget, Slider, SpinBox, StateToolTip,
                             StrongBodyLabel, SubtitleLabel, SwitchButton, SystemThemeListener, TableItemDelegate,
-                            TableView, Theme, TitleLabel, ToolTipFilter, TransparentPushButton, TransparentToolButton,
-                            getFont, isDarkTheme, setCustomStyleSheet, setTheme, setThemeColor, themeColor)
+                            TableView, Theme, TitleLabel, ToolTipFilter, TransparentPushButton,
+                            TransparentToolButton, getFont, isDarkTheme, qconfig, setCustomStyleSheet, setTheme,
+                            setThemeColor, themeColor)
+
+import mcp_control
 
 APP_NAME = "Simple Playlist Manager"
 ICON = Path(__file__).resolve().parent / "assets" / "icon.ico"
@@ -610,6 +617,20 @@ class ApiError(Exception):
         self.reason = reason
 
 
+def replace_file(src, dst, attempts=12):
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+        except OSError as error:
+            if getattr(error, "winerror", 0) not in (5, 32) or attempt == attempts - 1:
+                raise
+        time.sleep(0.02 * (attempt + 1))
+
+
 class Store:
     def __init__(self, root=None):
         self.root = Path(root or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
@@ -617,42 +638,57 @@ class Store:
         self.cache_dir = self.root / "cache"
         for folder in (self.art_dir, self.cache_dir):
             folder.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
         self.settings_path = self.root / "settings.json"
         self.settings = self._load(self.settings_path)
-        self.lock = threading.Lock()
 
-    @staticmethod
-    def _load(path):
-        try:
-            data = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
+    def _load(self, path):
+        with self.lock:
+            for attempt in range(6):
+                try:
+                    data = json.loads(path.read_text("utf-8"))
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        return {}
+                    time.sleep(0.02 * (attempt + 1))
+                except (OSError, ValueError):
+                    return {}
+            return data if isinstance(data, dict) else {}
 
-    @staticmethod
-    def _dump(path, data):
-        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
-        os.replace(tmp, path)
+    def _dump(self, path, data):
+        with self.lock:
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+                replace_file(tmp, path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
 
     def get(self, key, default=None):
-        return self.settings.get(key, default)
+        with self.lock:
+            return self.settings.get(key, default)
 
     def set(self, **values):
-        self.settings.update(values)
-        self._dump(self.settings_path, self.settings)
+        with self.lock:
+            self.settings.update(values)
+            self._dump(self.settings_path, self.settings)
 
     def cache(self, name):
         return self._load(self.cache_dir / f"{name}.json")
 
     def save_cache(self, name, data):
-        with self.lock:
-            self._dump(self.cache_dir / f"{name}.json", data)
+        self._dump(self.cache_dir / f"{name}.json", data)
 
     def clear_cache(self):
-        for folder in (self.cache_dir, self.art_dir):
-            for file in folder.iterdir():
-                file.unlink(missing_ok=True)
+        with self.lock:
+            for folder in (self.cache_dir, self.art_dir):
+                for file in folder.iterdir():
+                    try:
+                        file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
 
 class CallbackHandler(http.server.BaseHTTPRequestHandler):
@@ -1107,9 +1143,12 @@ class Art(QObject):
             data = path.read_bytes()
         except OSError:
             data = self.api.image(url)
-            tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
+            try:
+                tmp.write_bytes(data)
+                replace_file(tmp, path)
+            except OSError:
+                tmp.unlink(missing_ok=True)
         image = QImage.fromData(data)
         if image.isNull():
             raise ValueError("unreadable image")
@@ -2499,7 +2538,7 @@ class Sidebar(QWidget):
         person = IconWidget(FluentIcon.PEOPLE)
         person.setFixedSize(16, 16)
         self.account = ElidedLabel(13)
-        self.settings = tip(TransparentToolButton(FluentIcon.SETTING), "Account")
+        self.settings = tip(TransparentToolButton(FluentIcon.SETTING), "Account and AI control")
         footer.addWidget(person)
         footer.addWidget(self.account, 1)
         footer.addWidget(self.settings)
@@ -3895,6 +3934,11 @@ class MainWindow(FluentWidget):
 
     def __init__(self, store, api, jobs):
         super().__init__()
+        self.setMicaEffectEnabled(False)
+        self.setCustomBackgroundColor(QColor(243, 243, 243), QColor(32, 32, 32))
+        self.setBackgroundColor(self._normalBackgroundColor())
+        self._apply_window_frame()
+        qconfig.themeChangedFinished.connect(self._apply_window_frame)
         self.store, self.api, self.jobs = store, api, jobs
         self.editor = Editor(api)
         self.art = Art(store, api, jobs)
@@ -4001,6 +4045,7 @@ class MainWindow(FluentWidget):
         self._restore_layout()
         self.theme_listener = SystemThemeListener(self)
         self.theme_listener.start()
+        self.mcp = mcp_control.McpRuntime(self, sys.modules[__name__])
 
     def _wire(self):
         self.connect_page.connect_requested.connect(self.login)
@@ -4070,7 +4115,7 @@ class MainWindow(FluentWidget):
                 ("Ctrl+Z", self.undo, self), ("Ctrl+F", self.focus_filter, self),
                 ("Delete", self.delete_selected_playlists, self.sidebar.view),
                 ("Ctrl+Shift+F", self.focus_search, self), ("Ctrl+I", self.toggle_details, self),
-                ("F5", self.refresh_now, self),
+                ("Ctrl+Shift+M", lambda: self.mcp.open_settings(), self), ("F5", self.refresh_now, self),
                 ("Delete", self.remove_selected, table), ("Alt+Up", lambda: self.move_selection(-1), table),
                 ("Alt+Down", lambda: self.move_selection(1), table), ("Return", self.play_selected, table),
                 ("Enter", self.play_selected, table)):
@@ -4094,8 +4139,31 @@ class MainWindow(FluentWidget):
         self.page.range.blockSignals(False)
         self.pane.wanted = tuple(self.store.get("pane_source") or ("search", ""))
 
+    def _apply_window_frame(self):
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.winId())
+        dwm = ctypes.windll.dwmapi
+        dark = ctypes.c_int(1 if isDarkTheme() else 0)
+        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        build = sys.getwindowsversion().build
+        if build >= 22523:
+            none = ctypes.c_int(1)
+            dwm.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(none), ctypes.sizeof(none))
+        elif build >= 22000:
+            off = ctypes.c_int(0)
+            dwm.DwmSetWindowAttribute(hwnd, 1029, ctypes.byref(off), ctypes.sizeof(off))
+        self.windowEffect.addShadowEffect(self.winId())
+
+    def bring_to_front(self):
+        self.show()
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        self.raise_()
+        self.activateWindow()
+
     def showEvent(self, event):
         super().showEvent(event)
+        self._apply_window_frame()
         self.art.ratio = self.devicePixelRatioF()
 
     def changeEvent(self, event):
@@ -4130,6 +4198,7 @@ class MainWindow(FluentWidget):
             QTimer.singleShot(0, self.fit_panes)
 
     def closeEvent(self, event):
+        self.mcp.shutdown()
         self.api.cancel_login()
         self.store.set(geometry=bytes(self.saveGeometry().toBase64()).decode(),
                        panes=None if self.default_panes else self.splitter.sizes(), right_tab=self.right.tab)
@@ -4206,6 +4275,11 @@ class MainWindow(FluentWidget):
 
     def account_menu(self):
         menu = RoundMenu(parent=self)
+        if self.mcp.busy():
+            menu.addAction(Action("Stop AI mouse (Esc)", triggered=self.mcp.stop_if_busy))
+            menu.addSeparator()
+        menu.addAction(Action("AI control (MCP)...", triggered=self.mcp.open_settings))
+        menu.addSeparator()
         menu.addAction(Action("Refresh now", triggered=self.refresh_now))
         menu.addSeparator()
         menu.addAction(Action("Change Client ID", triggered=self.change_client_id))
@@ -6127,6 +6201,60 @@ class MainWindow(FluentWidget):
             self.pick_source(force=True)
 
 
+INSTANCE_NAME = "SimplePlaylistManager-" + hashlib.sha256(str(Path.home()).encode("utf-8")).hexdigest()[:16]
+instance_mutex = None
+
+
+def claim_instance(name=INSTANCE_NAME):
+    global instance_mutex
+    if sys.platform != "win32":
+        return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    handle = kernel32.CreateMutexW(None, False, f"Local\\{name}")
+    already = ctypes.get_last_error() == 183
+    if not handle:
+        return True
+    instance_mutex = handle
+    return not already
+
+
+def notify_instance(name=INSTANCE_NAME, wait=3.0):
+    if sys.platform == "win32":
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+    deadline = time.monotonic() + wait
+    while True:
+        client = QLocalSocket()
+        client.connectToServer(name)
+        if client.waitForConnected(300):
+            client.write(b"show")
+            client.waitForBytesWritten(300)
+            client.disconnectFromServer()
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def serve_instance(window, name=INSTANCE_NAME):
+    server = QLocalServer(window)
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    if not server.listen(name):
+        QLocalServer.removeServer(name)
+        if not server.listen(name):
+            return None
+
+    def accept():
+        while server.hasPendingConnections():
+            connection = server.nextPendingConnection()
+            connection.disconnected.connect(connection.deleteLater)
+        window.bring_to_front()
+
+    server.newConnection.connect(accept)
+    return server
+
+
 def apply_accent():
     color = QApplication.palette().color(QPalette.ColorRole.Accent)
     if color.isValid():
@@ -6134,15 +6262,22 @@ def apply_accent():
 
 
 def main():
+    if "--mcp" in sys.argv[1:]:
+        mcp_control.run_mcp_stdio(APP_NAME, Path(__file__).resolve())
+        return
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("peeksxx.SimplePlaylistManager")
     app = QApplication(sys.argv)
+    if not claim_instance():
+        notify_instance()
+        return
     app.setApplicationName(APP_NAME)
     setTheme(Theme.AUTO)
     apply_accent()
     app.styleHints().colorSchemeChanged.connect(lambda _: QTimer.singleShot(0, apply_accent))
     store = Store()
     window = MainWindow(store, Api(Auth(store)), Jobs())
+    window.instance_server = serve_instance(window)
     window.show()
     window.start()
     sys.exit(app.exec())
